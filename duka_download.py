@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
 # duka_download.py
 # Laddar ner historisk data från Dukascopy och sparar som parquet.
-#
-# Kör med: python duka_download.py
-# Krav:    pip install duka pandas pyarrow
-#
-# Laddar ner symboler/timeframes/år definierade i SETTINGS nedan.
-# Enkelt att lägga till fler symboler eller timeframes.
+# Kör med: python3 duka_download.py
+# Krav: pip install duka pandas pyarrow
 
-import os
-import subprocess
 import sys
+import subprocess
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import date
 
 # ─────────────────────────────────────────────────────────────────
 # INSTÄLLNINGAR – ändra här
@@ -36,12 +31,12 @@ START_YEAR = 2018
 END_YEAR   = 2025
 
 # ─────────────────────────────────────────────────────────────────
-# Kontrollera och installera duka om det saknas
+# Installera beroenden om de saknas
 # ─────────────────────────────────────────────────────────────────
 def ensure_deps():
     for pkg in ['duka', 'pandas', 'pyarrow']:
         try:
-            __import__(pkg.replace('-','_'))
+            __import__(pkg)
         except ImportError:
             print(f'Installerar {pkg}...')
             subprocess.check_call([sys.executable, '-m', 'pip', 'install', pkg, '-q'])
@@ -50,21 +45,20 @@ ensure_deps()
 
 import pandas as pd
 from duka.app import app as duka_app
-from duka.core.utils import CANDLE_FORMAT
 
 # ─────────────────────────────────────────────────────────────────
-# Timeframe-mappning Dukascopy → parquet-namn
+# Timeframe-mappning
 # ─────────────────────────────────────────────────────────────────
 TF_MAP = {
-    'M1':  ('1MIN',  'M1'),
-    'M5':  ('5MINS', 'M5'),
-    'S15': ('15SECS','S15'),
-    'H1':  ('1HOUR', 'H1'),
-    'D1':  ('1DAY',  'D1'),
+    'M1':  ('M1',  'M1'),
+    'M5':  ('M5',  'M5'),
+    'S15': ('S15', 'S15'),
+    'H1':  ('H1',  'H1'),
+    'D1':  ('D1',  'D1'),
 }
 
 # ─────────────────────────────────────────────────────────────────
-# Ladda ett år för en symbol och timeframe
+# Ladda ett år
 # ─────────────────────────────────────────────────────────────────
 def download_year(symbol, tf_key, year):
     if tf_key not in TF_MAP:
@@ -82,34 +76,33 @@ def download_year(symbol, tf_key, year):
 
     start = date(year, 1, 1)
     end   = date(year, 12, 31)
-    tmp   = out_dir / f'_tmp_{symbol}_{file_tf}_{year}.csv'
 
     print(f'  Laddar ner {symbol} {tf_key} {year}...')
     try:
         duka_app(
-            [symbol],
-            start,
-            end,
+            symbols=[symbol],
+            start=start,
+            end=end,
+            threads=4,
             timeframe=duka_tf,
             folder=str(out_dir),
-            candle=True,
             header=True,
         )
 
-        # Duka sparar som {SYMBOL}_{TIMEFRAME}_{START}_{END}.csv – hitta filen
-        candidates = list(out_dir.glob(f'{symbol}*.csv'))
+        # Hitta CSV som duka skapade
+        candidates = sorted(out_dir.glob(f'{symbol}*.csv'))
         if not candidates:
-            print(f'  ⚠️  Ingen CSV hittades för {symbol} {tf_key} {year}')
+            print(f'  Ingen CSV hittades för {symbol} {tf_key} {year}')
             return
 
         csv_path = candidates[-1]
         df = pd.read_csv(csv_path)
 
         # Normalisera kolumnnamn
-        df.columns = [c.strip().lower().replace(' ','_') for c in df.columns]
+        df.columns = [c.strip().lower().replace(' ', '_') for c in df.columns]
 
         # Hitta timestamp-kolumn
-        for col in ['time','timestamp','date','datetime']:
+        for col in ['time', 'timestamp', 'date', 'datetime']:
             if col in df.columns:
                 df = df.rename(columns={col: 'timestamp'})
                 break
@@ -117,32 +110,27 @@ def download_year(symbol, tf_key, year):
         df['timestamp'] = pd.to_datetime(df['timestamp'], utc=True)
         df = df.sort_values('timestamp').drop_duplicates('timestamp').reset_index(drop=True)
 
-        # Se till att OHLC-kolumner finns
-        for col in ['open','high','low','close']:
-            if col not in df.columns:
-                # Försök hitta med versaler
-                upper = col.upper()
-                if upper in df.columns:
-                    df = df.rename(columns={upper: col})
+        # Normalisera OHLC-kolumnnamn
+        for col in ['open', 'high', 'low', 'close']:
+            if col not in df.columns and col.upper() in df.columns:
+                df = df.rename(columns={col.upper(): col})
 
         df.to_parquet(out_path, index=False)
-        csv_path.unlink(missing_ok=True)  # Ta bort temp-CSV
-        print(f'  ✓ Sparad: {out_path.name} ({len(df):,} rader)')
+        csv_path.unlink(missing_ok=True)
+        print(f'  Sparad: {out_path.name} ({len(df):,} rader)')
 
     except Exception as e:
-        print(f'  ✗ Fel: {e}')
-        if tmp.exists():
-            tmp.unlink()
+        print(f'  Fel för {symbol} {tf_key} {year}: {e}')
 
 # ─────────────────────────────────────────────────────────────────
 # Huvud
 # ─────────────────────────────────────────────────────────────────
 if __name__ == '__main__':
     print(f'Data sparas till: {DATA_DIR}')
-    print(f'Symboler:  {SYMBOLS}')
-    print(f'Timeframes:{TIMEFRAMES}')
-    print(f'Period:    {START_YEAR}–{END_YEAR}')
-    print('─' * 50)
+    print(f'Symboler:   {SYMBOLS}')
+    print(f'Timeframes: {TIMEFRAMES}')
+    print(f'Period:     {START_YEAR}-{END_YEAR}')
+    print('-' * 50)
 
     total = len(SYMBOLS) * len(TIMEFRAMES) * (END_YEAR - START_YEAR + 1)
     done  = 0
@@ -154,6 +142,6 @@ if __name__ == '__main__':
                 download_year(sym, tf, yr)
                 done += 1
 
-    print('\n' + '─' * 50)
+    print('\n' + '-' * 50)
     print(f'Klart! {done} filer behandlade.')
     print(f'Data ligger i: {DATA_DIR}')
